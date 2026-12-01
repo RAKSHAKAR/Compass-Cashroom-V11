@@ -1,378 +1,274 @@
-# Compass Cashroom Management System
+# Compass Cashroom Compliance System
 
-A production-grade financial compliance and cash management platform designed to streamline daily cashroom operations, verification workflows, and audit trails.
-
-The **Compass Cashroom Management System** solves the complexity of manual cash handling and multi-role verification in high-volume environments (e.g., airport concessions). It eliminates paper-based trails, reduces variance through automated validation, and ensures 100% compliance with corporate financial standards.
+A financial compliance and cashroom management platform for daily cashroom count submissions, multi-tier verifications, SLA-tracked approvals, and immutable audit logging across multi-location operations.
 
 ---
 
-## 🌐 Sample Deployed URLs
+## Table of Contents
 
-* **Frontend (Primary):** [https://compass-complete-frontend.vercel.app/](https://compass-complete-frontend.vercel.app/)
-* **Frontend (Alternate):** [https://reactapp-gilt-two.vercel.app/](https://reactapp-gilt-two.vercel.app/)
-* **AI Tool:** [https://app.prompts.ai/](https://app.prompts.ai/)
-
----
-
-## 🎨 Git Color Indicators (Reading Code Diffs)
-When reviewing code changes (in VS Code, GitHub PRs, or terminal diffs), these colors help you understand what happened to the code:
-* **🟩 Green (Added code):** These are entirely new lines of code that did not exist in the previous version.
-* **🟥 Red (Deleted code):** These lines have been removed. (If you modify a line, Git usually shows it as one red line deleted and one green line added).
-* **🟦 Blue (Context):** This is unchanged code surrounding your edits. It helps you see *where* in the file the change occurred without showing the whole file.
-* **🟨 Yellow (Current line):** In editors like VS Code, this simply highlights where your cursor is currently resting or the line you have selected.
+- [Architecture Overview](#architecture-overview)
+- [Tech Stack](#tech-stack)
+- [Role-Based Access Control (RBAC)](#role-based-access-control-rbac)
+- [API Endpoints (`/v1`)](#api-endpoints-v1)
+- [Repository Structure](#repository-structure)
+- [Quick Start (Docker Compose)](#quick-start-docker-compose)
+- [Local Development Setup](#local-development-setup)
+- [Database Seeding & Utilities](#database-seeding--utilities)
+- [Testing](#testing)
+- [Documentation Index](#documentation-index)
 
 ---
 
-## 🏗 Architecture Overview
-
-The system follows a modern decoupled architecture, utilizing a React-based Single Page Application (SPA) that communicates with a RESTful backend API.
-
-### System Architecture Diagram (ASCII)
-
+## Architecture Overview
 
 ```text
-      ┌──────────────────────────────────────────────────────────┐
-      │                   CLIENT LAYER (React)                   │
-      │  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐  │
-      │  │ Operator │  │ Manager  │  │Controller│  │ Regional │  │
-      │  └──────────┘  └──────────┘  └──────────┘  └──────────┘  │
-      └───────┬──────────────────────────────────────────▲───────┘
-              │                                          │
-      ┌───────▼──────────────────────────────────────────┴───────┐
-      │                   API GATEWAY / ROUTING                  │
-      └───────┬──────────────────────────────────────────▲───────┘
-              │                                          │
-      ┌───────▼──────────────────────────────────────────┴───────┐
-      │                  BUSINESS LOGIC LAYER                    │
-      │  ┌────────────┐  ┌────────────┐  ┌────────────┐          │
-      │  │ Auth Logic │  │ Cash Count │  │ Audit Logs │          │
-      │  └────────────┘  └────────────┘  └────────────┘          │
-      └───────┬──────────────────────────────────────────▲───────┘
-              │                                          │
-      ┌───────▼────────┐                        ┌────────┴───────┐
-      │    DATABASE    │                        │ EXTERNAL APIS  │
-      │ (PostgreSQL)   │                        │ (Email/SLA)    │
-      └────────────────┘                        └────────────────┘
-
+┌────────────────────────────────────────────────────────────────┐
+│                  Frontend SPA (React 19 + Vite)                │
+│   Operator  │  Manager  │  Controller  │  DGM  │  RC  │  Admin │
+└───────────────────────────────┬────────────────────────────────┘
+                                │ REST / JSON (Bearer JWT)
+                                ▼
+┌────────────────────────────────────────────────────────────────┐
+│                 Backend API (FastAPI /v1 + /docs)              │
+│   Auth  •  Locations  •  Submissions  •  Verifications         │
+│   Compliance  •  Reports  •  Audit  •  Admin  •  Scheduler     │
+└──────────────┬────────────────────────────────┬────────────────┘
+               │ SQLAlchemy + Alembic           │ SMTP (aiosmtpd /
+               ▼                                ▼ fastapi-mail)
+┌──────────────────────────────┐  ┌──────────────────────────────┐
+│  SQLite (Dev) / PostgreSQL   │  │  MailCatcher (:1080) / SMTP  │
+└──────────────────────────────┘  └──────────────────────────────┘
 ```
 
 ---
 
-## 📂 Project Structure
+## Tech Stack
+
+| Layer | Technologies |
+| :--- | :--- |
+| **Backend** | Python, FastAPI `0.115.5`, Uvicorn `0.32.1`, SQLAlchemy `2.0.36`, Alembic `1.14.0`, Pydantic Settings `2.6.1` |
+| **Auth & Security** | `python-jose` (HS256 JWT), `passlib` + `bcrypt`, role- and location-scoped dependencies |
+| **Email & Scheduling** | `fastapi-mail`, `jinja2`, `aiosmtpd` (local `mailcatcher.py`), `apscheduler` |
+| **Frontend** | React `19.2.0`, TypeScript `~5.9.3`, Vite `7.3.1`, Ant Design `6.3.1`, `@tanstack/react-table`, Recharts `3.7.0`, React Router `7.13.1`, SheetJS (`xlsx`) |
+| **Testing** | Pytest `8.3.4` + `httpx` (backend), Playwright `1.58.2` (E2E) |
+| **Containers & Proxy** | Docker, Docker Compose, Nginx (`frontend/nginx.conf`) |
+
+---
+
+## Role-Based Access Control (RBAC)
+
+Access is enforced by user role and assigned location scope:
+
+| Role | Primary Capabilities |
+| :--- | :--- |
+| **Operator** | Submit daily cashroom counts via guided form (`OpForm`), Excel bulk upload (`OpExcel`), or chat workflow (`OpChat`); manage drafts (`OpDrafts`) and missed-submission explanations (`OpMissed`) |
+| **Manager** | Review, approve, or reject submissions for assigned locations (`MgrApprovals`, `MgrHistory`) |
+| **Controller** | Monitor dashboard metrics (`CtrlDashboard`), log scheduled/ad-hoc verifications (`CtrlLog`, `CtrlHistory`), and review DGM activity (`CtrlDgmReview`) |
+| **DGM** | Log monthly compliance visits and review regional coverage (`DGMDash`, `DGMLog`, `DGMHistory`) |
+| **Regional Controller** | Track cross-location compliance trends (`RcTrends`) |
+| **Admin** | Manage users (`AdmUsers`), locations (`AdmLocations`), system thresholds & SLA rules (`AdmConfig`), compliance overview (`AdmCompliance`), Excel imports (`AdmImport`), reports (`AdmReports`), and audit trails (`AdmAudit`) |
+
+---
+
+## API Endpoints (`/v1`)
+
+All API routes in `backend/app/api/v1/router.py` are mounted under `/v1` (interactive docs at `/docs` and `/redoc`, plus `GET /health`):
+
+| Router | Module | Responsibility |
+| :--- | :--- | :--- |
+| `auth` | `backend/app/api/v1/auth.py` | Login, token refresh, password reset, current user profile |
+| `locations` | `backend/app/api/v1/locations.py` | Location & cost center management |
+| `users` | `backend/app/api/v1/users.py` | User directory & role/location assignments |
+| `config` | `backend/app/api/v1/config.py` | System settings, tolerances, and SLA configuration |
+| `submissions` | `backend/app/api/v1/submissions.py` | Cashroom count CRUD, drafts, approvals, Excel imports |
+| `verifications` | `backend/app/api/v1/verifications.py` | Controller & DGM verification visits and logs |
+| `compliance` | `backend/app/api/v1/compliance.py` | Compliance status, overdue checks, and variance tracking |
+| `reports` | `backend/app/api/v1/reports.py` | Aggregated KPI and regional trend reporting |
+| `audit` | `backend/app/api/v1/audit.py` | Immutable audit event queries |
+| `admin` | `backend/app/api/v1/admin.py` | Admin bulk operations, user/location provisioning, system controls |
+
+---
+
+## Repository Structure
 
 ```text
-src/
-├── api/              # API abstraction layer using Axios
-│   ├── admin.ts      # Administrative configuration endpoints
-│   ├── auth.ts       # Authentication and session management
-│   └── submissions.ts# Cash count submission endpoints
-├── assets/           # Static assets (images, SVGs)
-├── components/       # Atomic UI components
-├── mock/             # Mock data for offline development and testing
-├── pages/            # Role-based dashboard implementations
-│   ├── admin/        # System-wide configuration and user management
-│   ├── controller/   # Verification logging and visit scheduling
-│   ├── manager/      # Approval workflows and history
-│   └── operator/     # Cash count entry (Form/Excel/Chat)
-├── utils/            # Shared business logic and access control
-├── App.tsx           # Main application router and state entry
-└── main.tsx          # Application bootstrap
-
+Compass-Cashroom/
+├── docker-compose.yml                  # Backend (:8000), Frontend Nginx (:3000), MailCatcher (:1080)
+├── DockerSetup.md                      # Docker setup & email log inspection guide
+├── CONTRIBUTING.md                     # Contribution workflow & standards
+├── E2E_TEST_TRACKER.md                 # End-to-end test execution tracker
+├── generate_rc_test_excel.py           # Utility to generate RC test Excel workbooks
+├── backend/
+│   ├── app/
+│   │   ├── main.py                     # FastAPI app, CORS, lifespan scheduler, /health
+│   │   ├── api/v1/                     # Versioned REST endpoints (/v1/*)
+│   │   ├── core/                       # Config (Pydantic Settings), JWT security, dependencies
+│   │   ├── db/                         # SQLAlchemy engine, base, session
+│   │   ├── models/                     # ORM models (User, Location, Submission, Verification, Audit, Config, AccessGrant)
+│   │   ├── schemas/                    # Pydantic request/response schemas
+│   │   ├── services/                   # Audit logger, Jinja2 email sender, APScheduler jobs
+│   │   └── templates/email/            # HTML email templates (approvals, rejections, SLA breach, reminders, reset)
+│   ├── alembic/                        # Alembic migrations
+│   ├── tests/                          # Pytest API & RBAC test suite
+│   ├── seed.py                         # 90-day production-style seed script (@compass.com accounts)
+│   ├── seed_demo.py                    # Extended demo seed script
+│   ├── seed_locations.py               # Location seeder
+│   ├── seed_verifications.py           # Verification seeder
+│   ├── seed_from_excel.py              # Import seed data from Excel
+│   ├── clean_db.py                     # Database reset helper
+│   ├── mailcatcher.py                  # Local SMTP catcher + HTTP feed (:1080)
+│   ├── .env.example                    # Backend environment template
+│   └── requirements.txt                # Python dependencies
+├── frontend/
+│   ├── src/
+│   │   ├── api/                        # Typed API client modules
+│   │   ├── components/                 # Shared UI components (KpiCard, etc.)
+│   │   ├── pages/                      # Role pages (operator, manager, controller, dgm, regional-controller, admin)
+│   │   ├── services/                   # Frontend service helpers
+│   │   ├── utils/                      # Access control & shared helpers
+│   │   ├── App.tsx                     # Router & layout entry
+│   │   └── main.tsx                    # React bootstrap
+│   ├── e2e/                            # Playwright E2E test suites
+│   ├── public/                         # Excel templates (cashroom-template.xlsx, User_details_sample.xlsx)
+│   ├── nginx.conf                      # Production Nginx SPA config
+│   ├── Dockerfile                      # Multi-stage frontend build
+│   └── package.json                    # Frontend dependencies & scripts
+└── docs/
+    ├── API_DOC.md                      # Detailed API documentation
+    ├── ARCHITECTURE.md                 # System architecture documentation
+    ├── CLAUDE.md                       # AI assistant project guidelines
+    ├── DB_DESIGN.md                    # Database schema & ERD notes
+    ├── DEVELOPER_HANDOVER.md           # Comprehensive developer handover guide
+    └── TEST_CASES.md                   # Test case specifications
 ```
 
 ---
 
-## ✨ Key Features
+## Quick Start (Docker Compose)
 
-* **Multi-Method Cash Entry:** Operators can submit daily counts via dynamic forms, Excel bulk uploads, or an AI-assisted chat interface.
-* **Verification Workflow:** Scheduled and ad-hoc verification visits (Controller/DGM) with automated variance alerts.
-* **Approval Pipeline:** Multi-stage approval process with 48-hour SLA tracking and automated notifications.
-* **Real-time KPI Monitoring:** Dashboards providing instant visibility into variance percentages, overdue visits, and coverage.
-* **Audit Trail:** Comprehensive, immutable log tracking every config change, user creation, and submission.
+See [`DockerSetup.md`](./DockerSetup.md) for full details.
 
----
+1. Start all services (FastAPI backend, Nginx-hosted React frontend, and local MailCatcher):
 
-## 🛠 Tech Stack
+   ```bash
+   docker compose up --build
+   ```
 
-| Layer | Technology |
-| --- | --- |
-| **Frontend** | React 18 (TypeScript), Vite, CSS Modules |
-| **State Management** | React Hooks (useState, useMemo, useEffect) |
-| **Charts** | Recharts (Trend Analysis) |
-| **API Client** | Axios (RESTful API interaction) |
-| **Testing** | Playwright (E2E), Vitest (Unit) |
-| **Linting** | ESLint (Strict TypeScript rules) |
+2. Access the running services:
+   - **Frontend App**: `http://localhost:3000`
+   - **Backend API & Swagger Docs**: `http://localhost:8000/docs`
+   - **Backend Health Check**: `http://localhost:8000/health`
+   - **MailCatcher Email Feed**: `http://localhost:1080/emails` (or tail logs via `docker logs -f cashroom-mailcatcher`)
+
+> **PostgreSQL in Production:** By default `docker-compose.yml` uses persistent SQLite (`db_data:/app/data/cashroom.db`). To switch to PostgreSQL, configure `.env` from `backend/.env.example`, uncomment the `db` service, `pg_data` volume, and PostgreSQL `DATABASE_URL` in `docker-compose.yml`, and run `docker compose --profile prod up --build`.
 
 ---
 
-## 🔐 Role-Based Access Control (RBAC)
+## Local Development Setup
 
-The application implements strict location-scoping and permission models.
+### 1. Backend (FastAPI)
 
-| Role | Permissions | Primary Responsibility |
-| --- | --- | --- |
-| **Operator** | Read/Write Submissions | Daily cashroom count entry |
-| **Manager** | Approve/Reject Submissions | Reviewing operator counts for assigned units |
-| **Controller** | Log Verifications | Scheduling and performing unit audits |
-| **DGM** | Log Monthly Visits | Compliance and coverage checks |
-| **Admin** | System Config | User management and audit log review |
-
----
-
-## 🚀 Full Setup & Developer Guide
-
-### 🧠 Backend Setup (Python - FastAPI)
-
-**Step 1: Create Virtual Environment**
-1. Open VS Code.
-2. Press: `Ctrl + Shift + P`
-3. Select: `Python Interpreter` → `Create Virtual Environment`
-
-**Step 2: Activate Environment & Install Dependencies**
 ```bash
 cd backend
-.venv\Scripts\activate
+python -m venv .venv
 
-# Fix execution policy (only once if needed for Windows)
-Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
+# Windows (PowerShell):
+.\.venv\Scripts\Activate.ps1
+# macOS / Linux:
+# source .venv/bin/activate
 
-# Install dependencies
 pip install -r requirements.txt
 ```
 
-**Step 3: Run Backend Server**
+Create `backend/.env` from [`backend/.env.example`](./backend/.env.example), run database migrations, and start the server:
+
 ```bash
-python -m uvicorn app.main:app --reload
-# OR
+alembic upgrade head
 uvicorn app.main:app --reload
 ```
-* **Swagger Docs:** `http://localhost:8000/docs` (Alternate: `http://127.0.0.1:8000/docs`)
 
-**Testing & Migrations:**
-```bash
-pytest                                    # Run tests
-alembic upgrade head                      # Apply DB migrations
-alembic revision --autogenerate -m "msg"  # Create migration
-```
+- **Swagger UI**: `http://localhost:8000/docs`
+- **ReDoc**: `http://localhost:8000/redoc`
 
-### 📧 Mail Server Setup (Local Testing)
+Optional local SMTP MailCatcher (in a second terminal with the backend `.venv` active):
 
 ```bash
 cd backend
-.venv\Scripts\activate
-
-pip install aiosmtpd
-pip install alembic
-
-python -m alembic upgrade head
 python mailcatcher.py
 ```
 
-### 🎨 Frontend Setup (React + Vite)
+### 2. Frontend (React + Vite)
 
 ```bash
 cd frontend
-
-npm install          # Install dependencies
-npm run dev          # Start dev server (auto opens browser)
-npm run build        # Production build
-npm run preview      # Preview production build
-npm run lint         # Run ESLint
+npm install
+npm run dev
 ```
 
-### 🐳 Full Stack Setup (Docker)
+Available scripts in `frontend/package.json`:
+
+- `npm run dev` — Start Vite dev server
+- `npm run build` — Type-check (`tsc -b`) and build production bundle
+- `npm run lint` — Run ESLint
+- `npm run preview` — Preview production build
+
+---
+
+## Database Seeding & Utilities
+
+Run from the `backend/` directory with your virtual environment activated:
 
 ```bash
-# Development (SQLite)
-docker compose up --build
-
-# Production (PostgreSQL)
-docker compose --profile prod up --build
+python clean_db.py             # Clear database tables
+python seed.py                 # Populate locations + 90-day history & @compass.com accounts
+python seed_demo.py            # Populate extended demo dataset
+python seed_locations.py       # Seed locations only
+python seed_verifications.py   # Seed verifications only
 ```
 
-### 🗄 Database Utilities
+Default accounts created by `backend/seed.py` (password: `demo1234`):
 
-**Clear All Tables:**
+| Role | Email |
+| :--- | :--- |
+| **Admin** | `admin@compass.com` |
+| **Operator** | `operator@compass.com` |
+| **Controller** | `controller@compass.com` |
+| **DGM** | `dgm@compass.com` |
+| **Regional Controller** | `rc@compass.com` |
+
+---
+
+## Testing
+
+### Backend Unit & Integration Tests (`pytest`)
+
 ```bash
 cd backend
-python clean_db.py
+pytest
 ```
 
-**Seed Data:**
+Covers authentication, password reset, admin controls, location scoping, submissions, verifications, compliance reports, and audit logs (`backend/tests/`).
+
+### Frontend End-to-End Tests (`Playwright`)
+
 ```bash
-# Base data
-python seed.py
-
-# Demo data
-python seed_demo.py
+cd frontend
+npx playwright test
 ```
+
+E2E specs are organized under `frontend/e2e/` (`auth`, `admin`, `operator`, `controller`, `rc-dgm`, `location-scope`, `access-control`, `communication`, `notification`, `workflow`, and `ExcelBugs/`).
 
 ---
 
-## 🛡️ Git Hygiene & Repository Management
+## Documentation Index
 
-### 🧼 IMPORTANT: Clean Repository (Before Git Push)
-
-**Remove unwanted files locally:**
-
-Remove Python cache (Windows):
-```cmd
-for /d /r . %d in (__pycache__) do @if exist "%d" rd /s /q "%d"
-del /s *.pyc
-```
-
-Remove test results:
-```cmd
-rd /s /q frontend\test-results
-```
-
-### 🚫 NEVER PUSH THESE FILES (CRITICAL)
-
-Ensure these are NOT in your git status before committing:
-* ❌ `campus.pem`
-* ❌ `campus_dev.pem`
-* ❌ `.env`
-* ❌ `*.pem`
-* ❌ `*.db`
-* ❌ `__pycache__`
-* ❌ `*.zip`
-* ❌ `test-results`
-
-### 🧾 Git Setup (Clean & Safe)
-
-**Initial Setup:**
-```bash
-git init
-git add .
-git status     # VERIFY FILES
-
-git reset      # Use this if unwanted files appear in status
-
-# After fixing .gitignore
-git add .
-git commit -m "Initial clean commit"
-```
-
-**Connect to Remote Repo:**
-```bash
-git remote remove origin
-git remote add origin https://github.com/tarandeep9213/Compass-Complete-V3.git
-
-git branch -M main
-git push -u origin main --force
-```
-
-### 🔁 If Wrong Files Were Already Added
-
-```bash
-git rm -r --cached .
-git add .
-git commit -m "Cleaned repo with proper gitignore"
-```
-
-### 🧹 FINAL CLEAN STEP (MANDATORY)
-
-```bash
-git rm -r --cached .
-git add .
-git status
-# 👉 Verify again before commit
-
-# ✅ Final Commit
-git commit -m "Clean repo with proper gitignore and removed unwanted files"
-git status
-```
-
----
-
-## 🧠 Developer Notes
-
-* Always use `.env.example`, **never** commit `.env`.
-* Keep `.pem` files outside the project directory (e.g., `C:\secrets` is recommended).
-* **Do NOT** commit database files (`*.db`).
-* Clean the repository before every major push.
-* Prefer a single root `.gitignore`.
-* Keep backend and frontend concerns independent.
-
----
-
-## 🟢 FINAL STATUS CHECKLIST
-
-Before pushing, confirm:
-* [ ] No secrets (`.env`, `.pem`)
-* [ ] No cache files (`__pycache__`)
-* [ ] No DB files (`.db`)
-* [ ] No test artifacts (`test-results`)
-* [ ] Clean `git status`
-
-🎯 **You are now ready to push safely! 🚀**
-
----
-
-
-## 🧪 Testing Infrastructure
-
-The project utilizes a comprehensive testing strategy to ensure financial accuracy.
-
-* **Unit Testing:** Validates mathematical utility functions for variance and currency formatting.
-* **Integration Testing:** Tests data flow between the API client and frontend components.
-* **End-to-End (E2E):** Full-path testing using Playwright, covering login to final approval.
-
----
-
-## 🚀 Development Setup
-
-### Getting Started
-
-1. **Clone the Repository:**
-```bash
-git clone https://github.com/your-org/compass-frontend.git
-cd compass-frontend
-
-```
-
-
-2. **Install Dependencies:**
-```bash
-npm install
-
-```
-
-
-3. **Configure Environment:**
-Create a `.env` file in the root directory:
-```env
-VITE_API_BASE_URL=https://api.compass-cashroom.com
-VITE_ENV=development
-
-```
-
-
-4. **Run Development Server:**
-```bash
-npm run dev
-
-```
-
-
-
-### Other Commands
-
-* **Build Project:** `npm run build`
-* **Lint Code:** `npm run lint`
-* **Run E2E Tests:** `npx playwright test`
-
----
-
-## 🛡 Security Practices
-
-* **Token-Based Auth:** Secure session management with HTTP-only cookies/Bearer tokens.
-* **Location Scoping:** Data isolation ensures users only see data belonging to their assigned locations.
-* **Input Sanitization:** Strict validation for all financial entries and currency inputs.
-* **Audit Logging:** All sensitive actions are logged with actor, timestamp, and entity ID.
-
----
-
-## 📄 License
-
-Distributed under the MIT License. See `LICENSE` for more information.
+- [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) — System architecture & component interactions
+- [`docs/API_DOC.md`](./docs/API_DOC.md) — REST API specification
+- [`docs/DB_DESIGN.md`](./docs/DB_DESIGN.md) — Database schema & relationship design
+- [`docs/DEVELOPER_HANDOVER.md`](./docs/DEVELOPER_HANDOVER.md) — Full developer onboarding & handover manual
+- [`docs/TEST_CASES.md`](./docs/TEST_CASES.md) — Functional & compliance test cases
+- [`DockerSetup.md`](./DockerSetup.md) — Docker Compose & MailCatcher setup
+- [`E2E_TEST_TRACKER.md`](./E2E_TEST_TRACKER.md) — E2E test tracking matrix
+- [`CONTRIBUTING.md`](./CONTRIBUTING.md) — Contribution & Git workflow guidelines
+- [`frontend/PRD.md`](./frontend/PRD.md) — Product requirements document
+- [`frontend/README.md`](./frontend/README.md) — Frontend package documentation
